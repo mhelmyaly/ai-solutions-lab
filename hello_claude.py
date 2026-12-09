@@ -10,7 +10,7 @@ messages = []
 running_total_cost = 0.0
 
 client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY automatically
-print("Ask your question to Claude (type 'exit' to quit):")
+print("Ask your question to Claude (type 'exit' to quit):\n")
 
 while True:
     input_text = input("> ").strip()
@@ -58,6 +58,7 @@ while True:
     running_total_cost += approximate_cost
 
     if response.stop_reason == "max_tokens":
+        print()
         print("Warning: The response was cut off because it reached the maximum token limit. You may want to increase max_tokens for a longer response.")
 
     print("----------------------------")
@@ -65,6 +66,6 @@ while True:
     print(f" >> Approximate cost: ${approximate_cost:.6f}")
     print(f" >> Running total cost: ${running_total_cost:.6f}")
     print("----------------------------")
-    print("Ask your next question to Claude (type 'exit' to quit):")
+    print("Ask your next question to Claude (type 'exit' to quit):\n")
 
-print("Goodbye!")
+print("\n\nGoodbye!")
