@@ -14,8 +14,8 @@ import anthropic
 # ---------- Settings ----------
 MODEL = "claude-haiku-5-5"
 COMPLAINTS_PER_PRODUCT = 8
-OUTPUT_FILE = "data/synthetic_complaints.csv"
-RANDOM_SEED = 42  # same seed = same product/issue/persona plan every run
+OUTPUT_FILE = "data/synthetic_complaints_v2.csv"
+RANDOM_SEED = 7  # same seed = same product/issue/persona plan every run
 
 INPUT_PRICE_PER_MTOK = 0.10   # Haiku 5.5, prompt <= 100K tokens
 OUTPUT_PRICE_PER_MTOK = 0.50

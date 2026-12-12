@@ -11,7 +11,8 @@ OUTPUT_PRICE_PER_MTOK = 0.50      # prompt ≤ 100K
 OUTPUT_PRICE_LONG_PER_MTOK = 2.50 # prompt > 100K
 TOKENS_PER_MTOK = 1_000_000
 
-INPUT_FILE = "data/synthetic_complaints.csv"
+INPUT_FILE = "data/synthetic_complaints_v2.csv"
+#INPUT_FILE = "data/synthetic_complaints.csv"
 OUTPUT_FILE = "classified_complaints.csv"
 PROMPT_FILE = "prompts/classifier_system.txt"
 TAXONOMY_FILE = "data/products_issues.csv"
@@ -19,7 +20,7 @@ OUTPUT_DIR = "output"
 MODEL = "claude-haiku-5-5"
 ALLOWED_SENTIMENTS = {"Negative", "Neutral", "Positive"}
 ALLOWED_LEVELS = {"High", "Medium", "Low"}
-REQUIRED_KEYS = {"product", "issue", "sentiment", "urgency", "confidence", "summary"}
+REQUIRED_KEYS = {"product", "issue", "sentiment", "urgency", "alternative_issue", "summary"}
 
 issues_per_product = defaultdict(list)
 
@@ -49,7 +50,6 @@ def load_prompt(path):      # returns the prompt string
 
 def classify(client, system_prompt, narrative): # one API call; returns the parsed dict
     """Ask Claude to classify a complaint narrative. Returns (label, input_tokens, output_tokens)."""
-    
     user_message = f"<complaint>\n{narrative}\n</complaint>"
 
     response = client.messages.create(
@@ -83,12 +83,11 @@ def parse_and_verify_json(raw_response):
         return None
 
     # 3. Verify it is a dictionary and contains all required keys
-    required_keys = {"product", "issue", "sentiment", "urgency", "summary", "confidence"}
     if not isinstance(parsed_data, dict):
         print("Error: JSON output is not an object/dictionary.")
         return None
 
-    missing_keys = required_keys - parsed_data.keys()
+    missing_keys = REQUIRED_KEYS - parsed_data.keys()
     if missing_keys:
         print(f"Error: Missing expected keys: {missing_keys}")
         return None
@@ -132,8 +131,8 @@ def validate(result):             # returns a list of problems (empty list = OK)
                 f"Invalid 'sentiment': '{sentiment}' (must be Negative, Neutral, or Positive)"
             )
 
-    # 3. Validate Confidence and Urgency (High, Medium, Low)
-    for field in ["confidence", "urgency"]:
+    # 3. Validate Urgency (High, Medium, Low)
+    for field in ["urgency"]:
         if field in result:
             val = result[field]
             if val is None or str(val).strip() not in ALLOWED_LEVELS:
@@ -156,14 +155,37 @@ def validate(result):             # returns a list of problems (empty list = OK)
         summary = result["summary"]
         if summary is None or not str(summary).strip():
             problems.append("Invalid 'summary': cannot be empty.")
-
+    
+    # 6. alternative_issue: null, or a different valid issue under the same product
+    
+    alt = result.get("alternative_issue")
+    if is_empty(alt): alt = None
+    if alt is not None:
+        alt = str(alt).strip()
+        product = str(result.get("product") or "").strip()
+        if product in issues_per_product and alt not in issues_per_product[product]:
+            problems.append(f"Invalid alternative_issue '{alt}' for product '{product}'")
+        elif alt == str(result.get("issue") or "").strip():
+            problems.append("alternative_issue must differ from issue")
 
     return problems
+
+def derive_confidence(result, problems):
+    """Business rule: confidence is decided by code, not by the model."""
+    if result is None or problems:
+        return "Low"        # invalid output: never auto-route
+    if is_empty(result.get("alternative_issue")):
+        return "High"       # only one issue fits
+    return "Medium"         # two issues plausible
+
+def is_empty(value):
+    """True for None, '', 'null', 'none' in any letter case."""
+    return value is None or str(value).strip().lower() in ("", "null", "none")
 
 def evaluate(rows):             # compares predictions with the true labels
     total_valid = 0
     invalid_count = 0
-    low_confidence_count = 0
+    medium_confidence_count = 0
 
     correct_product = 0
     correct_issue = 0
@@ -189,9 +211,9 @@ def evaluate(rows):             # compares predictions with the true labels
         pred_issue = str(pred.get("issue", "")).strip()
         confidence = str(pred.get("confidence", "")).strip()
 
-        # 2. Count low confidence predictions
-        if confidence == "Low":
-            low_confidence_count += 1
+        # 2. Count medium confidence predictions
+        if confidence == "Medium":
+            medium_confidence_count += 1
 
         # 3. Compare predictions against ground truth
         prod_match = (pred_product == true_product)
@@ -223,7 +245,7 @@ def evaluate(rows):             # compares predictions with the true labels
     print(f"Total Records:         {len(rows)}")
     print(f"Valid Predictions:     {total_valid}")
     print(f"Invalid Outputs:       {invalid_count}")
-    print(f"Low Confidence Count:  {low_confidence_count}")
+    print(f"Medium Confidence (review):  {medium_confidence_count}")
     print("-" * 55)
     print(f"Overall Product Acc.:  {product_accuracy:.2f}% ({correct_product}/{total_valid})")
     print(f"Overall Issue Acc.:    {issue_accuracy:.2f}% ({correct_issue}/{total_valid})")
@@ -260,6 +282,7 @@ def save_results(rows, output_path): # output/classified.csv
         "true_issue",
         "pred_product",
         "pred_issue",
+        "alternative_issue",
         "product_correct",
         "issue_correct",
         "sentiment",
@@ -284,6 +307,7 @@ def save_results(rows, output_path): # output/classified.csv
                 problems = row.get("problems", "").split("; ") if row.get("problems") else []
                 pred_product = str(pred.get("product", "")).strip()
                 pred_issue = str(pred.get("issue", "")).strip()
+                alternative_issue = str(pred.get("alternative_issue") or "")
                 sentiment = str(pred.get("sentiment", "")).strip()
                 urgency = str(pred.get("urgency", "")).strip()
                 confidence = str(pred.get("confidence", "")).strip()
@@ -292,6 +316,7 @@ def save_results(rows, output_path): # output/classified.csv
                 problems = ["Invalid or missing JSON prediction"]
                 pred_product = ""
                 pred_issue = ""
+                alternative_issue = ""
                 sentiment = ""
                 urgency = ""
                 confidence = ""
@@ -309,6 +334,7 @@ def save_results(rows, output_path): # output/classified.csv
                 "true_issue": true_issue,
                 "pred_product": pred_product,
                 "pred_issue": pred_issue,
+                "alternative_issue": alternative_issue,
                 "product_correct": product_correct,
                 "issue_correct": issue_correct,
                 "sentiment": sentiment,
@@ -321,21 +347,22 @@ def save_results(rows, output_path): # output/classified.csv
 
     print(f"Saved {len(rows)} classified records to {output_path}")
 
-
 def main():
     global issues_per_product
-    rows =  load_complaints(INPUT_FILE) 
+    rows =  load_complaints(INPUT_FILE)
+    # rows = rows[:3]
     issues_per_product = load_taxonomy(TAXONOMY_FILE)
-    print(issues_per_product)
     prompt = load_prompt(PROMPT_FILE)
     prompt = prompt + f"\n<taxonomy>\n{json.dumps(issues_per_product, indent=2)}\n</taxonomy>"
     
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
-    # i  = 0
+
     for row in rows:
         narrative = row["narrative"]
         result, tok_in, tok_out = classify(client, prompt, narrative)
         problems = validate(result)
+        if isinstance(result, dict):
+            result["confidence"] = derive_confidence(result, problems)
        
         is_long_prompt = tok_in > 100_000
         
@@ -356,11 +383,7 @@ def main():
         row["cost"] = cost
         
         print(f"[{row['id']}] done")
-
-        # i += 1
-        # if i >= 1:  # for testing, limit to first 10 rows
-        #     break
-
+   
     evaluate(rows)                        # called once, after the loop: only counting
     save_results(rows, OUTPUT_DIR + "/" + datetime.now().strftime("%d%m%y-%H-%M-%S") + "_" + OUTPUT_FILE)  # save all rows, including invalid ones
 
